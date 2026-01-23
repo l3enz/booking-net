@@ -1,8 +1,7 @@
-using backend.Data;
-using backend.Models;
+using backend.Application.DTOs;
+using backend.Application.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Identity.Web.Resource;
 
 namespace backend.Controllers;
@@ -13,28 +12,43 @@ namespace backend.Controllers;
 [RequiredScope(RequiredScopesConfigurationKey = "AzureAd:Scopes")]
 public class AuthController : ControllerBase
 {
-    private readonly ApplicationDbContext _context;
+    private readonly IUserService _userService;
     private readonly ILogger<AuthController> _logger;
 
-    public AuthController(ApplicationDbContext context, ILogger<AuthController> logger)
+    public AuthController(IUserService userService, ILogger<AuthController> logger)
     {
-        _context = context;
+        _userService = userService;
         _logger = logger;
     }
 
     [HttpGet("me")]
-    public async Task<ActionResult<UserDto>> GetCurrentUser()
+    public async Task<ActionResult<UserDto>> GetCurrentUser(CancellationToken ct)
     {
-        // Log all claims for debugging
-        foreach (var claim in User.Claims)
+        var claims = ExtractUserClaims();
+
+        // Log claims for debugging (can be removed in production)
+        _logger.LogDebug("User claims: ObjectId={ObjectId}, Email={Email}, DisplayName={DisplayName}",
+            claims.ObjectId, claims.Email, claims.DisplayName);
+
+        var result = await _userService.GetOrCreateUserAsync(claims, ct);
+
+        if (!result.IsSuccess)
         {
-            _logger.LogInformation("Claim: {Type} = {Value}", claim.Type, claim.Value);
+            return result.ErrorCode switch
+            {
+                "INVALID_TOKEN" => Unauthorized(new { error = result.Error, code = result.ErrorCode }),
+                _ => BadRequest(new { error = result.Error, code = result.ErrorCode })
+            };
         }
 
+        return Ok(result.Value);
+    }
+
+    private UserClaimsDto ExtractUserClaims()
+    {
         var objectId = User.FindFirst("http://schemas.microsoft.com/identity/claims/objectidentifier")?.Value
                        ?? User.FindFirst("oid")?.Value;
 
-        // Try multiple claim types for email
         var email = User.FindFirst("preferred_username")?.Value
                     ?? User.FindFirst("email")?.Value
                     ?? User.FindFirst("upn")?.Value
@@ -43,51 +57,6 @@ public class AuthController : ControllerBase
 
         var displayName = User.FindFirst("name")?.Value;
 
-        if (string.IsNullOrEmpty(objectId))
-        {
-            return Unauthorized("Invalid token: missing object ID");
-        }
-
-        // If no email found, use objectId as fallback identifier
-        email ??= $"{objectId}@unknown";
-
-        var user = await _context.Users.FirstOrDefaultAsync(u => u.AzureAdObjectId == objectId);
-
-        if (user == null)
-        {
-            user = new User
-            {
-                Id = Guid.NewGuid(),
-                AzureAdObjectId = objectId,
-                Email = email,
-                DisplayName = displayName,
-                CreatedAt = DateTime.UtcNow,
-                LastLoginAt = DateTime.UtcNow
-            };
-            _context.Users.Add(user);
-            await _context.SaveChangesAsync();
-            _logger.LogInformation("Created new user: {Email}", user.Email);
-        }
-        else
-        {
-            user.LastLoginAt = DateTime.UtcNow;
-            if (displayName != null) user.DisplayName = displayName;
-            if (email != null && !email.EndsWith("@unknown")) user.Email = email;
-            await _context.SaveChangesAsync();
-        }
-
-        return new UserDto
-        {
-            Id = user.Id,
-            Email = user.Email,
-            DisplayName = user.DisplayName
-        };
+        return new UserClaimsDto(objectId, email, displayName);
     }
-}
-
-public class UserDto
-{
-    public Guid Id { get; set; }
-    public required string Email { get; set; }
-    public string? DisplayName { get; set; }
 }

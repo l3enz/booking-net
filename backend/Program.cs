@@ -1,4 +1,5 @@
 using backend.Data;
+using backend.Infrastructure.DependencyInjection;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Identity.Web;
@@ -29,6 +30,9 @@ public class Program
 
         builder.Services.AddControllers();
         builder.Services.AddOpenApi();
+
+        // Add application services (repositories, services)
+        builder.Services.AddApplicationServices();
 
         // Add CORS for frontend
         builder.Services.AddCors(options =>
